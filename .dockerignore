@@ -1,0 +1,19 @@
+# never put secrets, local environments or test output in the image
+.env
+.env.*
+venv/
+**/__pycache__/
+*.pyc
+staticfiles/
+outbox/
+.first-run-done
+Dockerfile
+.dockerignore
+# the automated browser test (needs a browser; never runs on the server)
+e2e/
+# the repository itself
+.git/
+.github/
+.gitignore
+.gitattributes
+README.md

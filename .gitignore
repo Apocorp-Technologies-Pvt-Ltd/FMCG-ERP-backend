@@ -1,0 +1,15 @@
+# secrets and local state (never pushed: the passwords live only in .env on each computer / Secrets Manager on AWS)
+.env
+.env.*
+!.env.example
+.first-run-done
+
+# environments, builds and test output
+venv/
+staticfiles/
+outbox/
+__pycache__/
+*.pyc
+
+# Office lock files
+~$*

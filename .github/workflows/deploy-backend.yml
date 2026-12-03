@@ -1,0 +1,127 @@
+# Backend (Django API) → AWS, on every push to "main" (FMCG-ERP-backend). Pushes to other branches (furqan,
+# hanif …) deploy nothing.
+#   1. check:  Django's deployment checks, "no missing migrations", and all automated tests against a throw-away
+#              PostgreSQL. If anything fails, nothing is built or deployed.
+#   2. deploy: builds the Dockerfile, pushes it to Amazon ECR (tags: commit id + latest), and — when an ECS service
+#              is configured — rolls the ECS Fargate service onto the new image and waits until it is healthy.
+#
+# One-time setup (DevOps) — full list in "erp44 Sales & Logistics - AWS Handover.docx":
+#   GitHub repo → Settings → Secrets and variables → Actions
+#     Secret:    AWS_DEPLOY_ROLE_ARN      IAM role trusted for this repo via GitHub OIDC (no access keys stored)
+#     Variables: AWS_REGION               e.g. ap-south-1 (Mumbai)
+#                ECR_REPOSITORY           e.g. softserve-api
+#                ECS_CLUSTER, ECS_SERVICE, ECS_TASK_DEFINITION (family), ECS_CONTAINER_NAME
+#                (leave the ECS_* ones empty if you run the image elsewhere, e.g. Elastic Beanstalk or EC2)
+
+name: Deploy backend to AWS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-softserve-backend
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: apocorp_softserve
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DEBUG: '0'
+      SECRET_KEY: ci-only-not-a-real-secret-${{ github.run_id }}-k8Qz2mVx7Lp4Rt9Wn3Yc6Hb1Js5Df0Ga
+      DB_HOST: localhost
+      DB_PORT: '5432'
+      DB_USER: postgres
+      DB_PASSWORD: ci-only-password
+      DB_NAME: apocorp_softserve
+      DB_SSLMODE: disable
+      ALLOWED_HOSTS: api.example.invalid
+      CORS_ORIGINS: https://app.example.invalid
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Deployment checks (security settings)
+        run: python manage.py check --deploy --fail-level WARNING
+
+      - name: Every database change has its migration
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: Automated tests
+        run: python manage.py test --noinput
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      id-token: write   # GitHub OIDC → AWS role, no stored keys
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Sign in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push the image
+        id: image
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}
+        run: |
+          docker build --pull -t "$IMAGE:${GITHUB_SHA}" -t "$IMAGE:latest" .
+          docker push "$IMAGE:${GITHUB_SHA}"
+          docker push "$IMAGE:latest"
+          echo "uri=$IMAGE:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the current ECS task definition
+        if: vars.ECS_SERVICE != ''
+        run: |
+          aws ecs describe-task-definition --task-definition "${{ vars.ECS_TASK_DEFINITION }}" \
+            --query taskDefinition > task-definition.json
+
+      - name: Put the new image in it
+        if: vars.ECS_SERVICE != ''
+        id: taskdef
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition.json
+          container-name: ${{ vars.ECS_CONTAINER_NAME }}
+          image: ${{ steps.image.outputs.uri }}
+
+      - name: Roll the ECS service onto the new image
+        if: vars.ECS_SERVICE != ''
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.taskdef.outputs.task-definition }}
+          cluster: ${{ vars.ECS_CLUSTER }}
+          service: ${{ vars.ECS_SERVICE }}
+          wait-for-service-stability: true
