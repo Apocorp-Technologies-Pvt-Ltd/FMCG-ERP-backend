@@ -8,7 +8,7 @@ from django.core.cache import cache
 from apps.accounts.models import User
 from apps.masters.models import CustomerRate
 from core.permissions import ALL_PERMS, PRESET_PERMS, perms_of, set_perms
-from core.testing import Base
+from core.testing import PASSWORD, Base
 
 STANDARD = PRESET_PERMS['standard']
 
@@ -61,6 +61,33 @@ class Permissions(Base):
         self.assertEqual(sorted(made.data['permissions']), PRESET_PERMS['recommended'])
         boss = self.client.post('/api/users/', {'username': 'boss2', 'password': 'Owner#Strong26', 'role': 'owner'}, format='json')
         self.assertEqual(boss.data['permissions'], ALL_PERMS)
+
+    def test_changing_own_password_needs_the_permission(self):
+        """The client's wish (4 Dec 2026): counter staff change their own password only when the owner allows it."""
+        url, own = '/api/auth/password/', 'accounts.change_own_password'
+        self.login(self.staff)                                               # all the usual counter work, but not this
+        self.assertNotIn(own, self.client.get('/api/auth/me/').data['user']['perms'])      # the app hides both buttons
+        refused = self.client.post(url, {'current_password': PASSWORD, 'new_password': 'An0ther#Secret'}, format='json')
+        self.assertEqual(refused.status_code, 403)
+        self.assertIn('change your own password', refused.data['detail'])
+        self.assertTrue(User.objects.get(pk=self.staff.pk).check_password(PASSWORD))      # nothing changed
+
+        self.give(STANDARD + [own])                                         # the owner ticks it in Settings & users
+        self.assertIn(own, self.client.get('/api/auth/me/').data['user']['perms'])
+        allowed = self.client.post(url, {'current_password': PASSWORD, 'new_password': 'An0ther#Secret'}, format='json')
+        self.assertEqual(allowed.status_code, 200, allowed.data)
+        self.assertTrue(User.objects.get(pk=self.staff.pk).check_password('An0ther#Secret'))
+
+        self.login(self.owner)                                              # owners always can
+        mine = self.client.post(url, {'current_password': PASSWORD, 'new_password': 'Owner#New2026'}, format='json')
+        self.assertEqual(mine.status_code, 200, mine.data)
+
+    def test_own_password_is_in_no_counter_preset(self):
+        own = 'accounts.change_own_password'
+        for key in ('recommended', 'counter', 'dispatch', 'lookup', 'standard'):
+            self.assertNotIn(own, PRESET_PERMS[key], key)
+        self.assertIn(own, PRESET_PERMS['everything'])
+        self.assertIn(own, perms_of(self.owner))
 
     def test_django_admin_permissions_are_the_same_list(self):
         set_perms(self.staff, ['ledger.add_payment'])

@@ -13,6 +13,7 @@ from apps.accounts.models import Subscription, User
 from apps.logistics.models import Dispatch
 from apps.sales.models import Invoice
 from core import plans
+from core.permissions import PRESET_PERMS, set_perms
 from core.testing import PASSWORD, Base
 
 
@@ -111,6 +112,7 @@ class Plans(Base):
         self.assertEqual(self.client.get(f'/api/invoices/{invoice.id}/').status_code, 200)
         printed = self.client.post(f'/api/invoices/{invoice.id}/print/', {}, format='json')  # … and prints
         self.assertEqual(printed.status_code, 200, printed.data)
+        set_perms(self.staff, PRESET_PERMS['standard'] + ['accounts.change_own_password'])   # the owner allowed it
         changed = self.client.post('/api/auth/password/', {'current_password': PASSWORD, 'new_password': 'Another#Pass55'},
                                    format='json')
         self.assertEqual(changed.status_code, 200, changed.data)                         # and passwords can change

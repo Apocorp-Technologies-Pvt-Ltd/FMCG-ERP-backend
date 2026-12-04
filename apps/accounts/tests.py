@@ -5,6 +5,7 @@ from django.test import TestCase
 
 from apps.accounts.models import GstSwitchLog, User
 from core.auth import issue_tokens
+from core.permissions import PRESET_PERMS, set_perms
 from core.testing import PASSWORD, Base
 
 
@@ -44,6 +45,7 @@ class SignIn(Base):
         self.assertEqual(self.client.get('/api/auth/me/').status_code, 401)
 
     def test_password_change_signs_out_other_devices(self):
+        set_perms(self.staff, PRESET_PERMS['standard'] + ['accounts.change_own_password'])   # the owner allowed it
         old = issue_tokens(self.staff)
         self.client.credentials(HTTP_AUTHORIZATION='Bearer ' + old['access'])
         response = self.client.post('/api/auth/password/', {'current_password': PASSWORD, 'new_password': 'An0ther#Secret'}, format='json')

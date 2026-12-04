@@ -18,7 +18,7 @@ from core.auth import SIGN_IN_AGAIN, check_token_user, issue_tokens
 from core.exceptions import RuleError
 from core.gst import STATE_CHOICES
 from core.models import audit
-from core.permissions import IsOwner, OwnerCanChange, catalogue
+from core.permissions import IsOwner, OwnerCanChange, catalogue, need
 
 from .backends import CompanyBackend, LoginRefused
 from .models import Company, GstSwitchLog, User
@@ -87,6 +87,7 @@ class ChangePasswordView(APIView):
 
     def post(self, request):
         user = request.user
+        need(user, 'accounts.change_own_password')       # owners always; counter staff only if the owner allows it
         if not user.check_password(str(request.data.get('current_password', ''))):
             raise ValidationError({'current_password': 'Your current password is not right.'})
         new = str(request.data.get('new_password', ''))
