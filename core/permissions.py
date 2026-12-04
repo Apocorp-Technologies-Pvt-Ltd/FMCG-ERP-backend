@@ -70,6 +70,7 @@ PERMISSIONS = [
     ('reports.view_price_lists',            'Reports',             'report',         'Can see the Customer price lists report',               'see this report',             []),
     ('reports.export_report',               'Reports',             'report',         'Can export reports to Excel and PDF',                   'export reports',              []),
     ('reports.view_money_figures',          'Home',                'figures',        'Can see money figures on Home (sales, money received today, customer dues)', 'see money figures', []),
+    ('accounts.change_own_password',        'My account',          'password',       'Can change their own password',                         'change your own password',    []),
 ]
 ALL_PERMS = [perm for perm, *_ in PERMISSIONS]
 _INFO = {perm: (area, thing, label, refused, needs) for perm, area, thing, label, refused, needs in PERMISSIONS}
@@ -92,7 +93,8 @@ PERM_MODULE = {
     **{perm: plans.REPORTS for perm in REPORT_PERMS.values()}, 'reports.export_report': plans.REPORTS,
 }
 
-# Ready-made sets the owner can start from (each permission can still be changed after picking one).
+# Ready-made sets the owner can start from (each permission can still be changed after picking one). Changing one's own
+# password is in none of them but "Everything": the owner ticks it for each login that may (4 Dec 2026, client's wish).
 _LOOK_UP = ['masters.view_customer', 'sales.view_salesorder']
 _COUNTER = _LOOK_UP + ['masters.add_customer', 'masters.change_customer', 'sales.add_salesorder', 'sales.change_salesorder',
                        'sales.add_invoice', 'sales.print_invoice', 'ledger.add_payment']

@@ -154,6 +154,7 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['company', 'username'], name='uniq_username_per_company')]
+        permissions = [('change_own_password', 'Can change their own password')]     # owners always can
 
     def __str__(self):
         return f'{self.username} @ {self.company_id}'
