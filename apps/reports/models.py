@@ -21,6 +21,7 @@ class Report(models.Model):
             ('view_challan_register', 'Can see the Delivery challan register'),
             ('view_pending_orders', 'Can see the Pending orders report'),
             ('view_price_lists', 'Can see the Customer price lists report'),
+            ('view_expenses', 'Can see the expense reports (register, by category)'),
             ('export_report', 'Can export reports to Excel and PDF'),
             ('view_money_figures', 'Can see money figures on Home'),
         ]

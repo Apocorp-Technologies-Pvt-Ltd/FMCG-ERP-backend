@@ -28,8 +28,9 @@ class Plans(Base):
     def test_no_subscription_means_every_module_and_no_limits(self):
         plan = self.me()
         self.assertEqual((plan['state'], plan['plan'], plan['view_only'], plan['blocked_perms']), ('unlimited', None, False, []))
-        self.assertEqual(plan['modules'], ['dispatch', 'payments', 'reports'])
-        for url in ('/api/dispatch/board/', '/api/payments/', '/api/reports/daily-sales/'):
+        self.assertEqual(plan['modules'], ['dispatch', 'payments', 'reports', 'expenses'])
+        for url in ('/api/dispatch/board/', '/api/payments/', '/api/reports/daily-sales/', '/api/expenses/',
+                    '/api/reports/expense-register/'):
             self.assertEqual(self.client.get(url).status_code, 200, url)
 
     def test_a_module_off_the_plan_is_refused_for_everyone(self):

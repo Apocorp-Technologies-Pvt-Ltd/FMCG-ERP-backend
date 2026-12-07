@@ -177,7 +177,7 @@ class AdminSite(Base):
         owner = User.objects.get(company=company)
         self.assertEqual((owner.username, owner.role, owner.full_name), ('owner', 'owner', 'Neha'))
         sub = company.subscription
-        self.assertEqual((sub.plan, sub.max_logins, sub.status, sub.module_keys()), ('standard', 3, 'trial', ['dispatch', 'reports']))
+        self.assertEqual((sub.plan, sub.max_logins, sub.status, sub.module_keys()), ('standard', 3, 'trial', ['dispatch', 'reports', 'expenses']))
         login = self.client.post('/api/auth/login/', {'company_code': 'creamline', 'username': 'owner', 'password': PASSWORD},
                                  format='json')
         self.assertEqual(login.status_code, 200)                                  # the owner signs in to the app

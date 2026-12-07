@@ -1,6 +1,4 @@
 # apps/accounts/serializers.py
-import base64
-import binascii
 import re
 
 from django.contrib.auth.password_validation import validate_password
@@ -11,13 +9,13 @@ from rest_framework import serializers
 from core import plans
 from core.api import clean_text
 from core.gst import STATES, fssai_problem, gstin_problem, pan_problem, state_name
+from core.images import check_image
 from core.permissions import (ALL_PERMS, DEFAULT_STAFF_PRESET, OWNER, PRESET_PERMS, STAFF, blocked_perms, perms_of,
                               set_perms, with_needs)
 
 from .models import Company, User
 
 PREFIX_RE = re.compile(r'^[A-Z0-9]{1,4}$')
-LOGO_RE = re.compile(r'^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$')
 LOGO_MAX_BYTES = 300 * 1024
 COLOR_RE = re.compile(r'^#[0-9A-Fa-f]{6}$')
 MAX_TERMS_LINES = 5
@@ -26,26 +24,7 @@ USERNAME_RE = re.compile(r'^[a-z0-9._-]{3,40}$')
 
 
 def check_logo(value):
-    if not value:
-        return ''
-    match = LOGO_RE.match(value)
-    if not match:
-        raise serializers.ValidationError('The logo must be a PNG, JPEG or WebP picture.')
-    try:
-        raw = base64.b64decode(match.group(2), validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise serializers.ValidationError('The logo picture is damaged. Please choose it again.') from exc
-    if len(raw) > LOGO_MAX_BYTES:
-        raise serializers.ValidationError('The logo is bigger than 300 KB. Please use a smaller picture.')
-    kind = match.group(1)
-    looks_right = {
-        'png': raw.startswith(b'\x89PNG\r\n\x1a\n'),
-        'jpeg': raw.startswith(b'\xff\xd8\xff'),
-        'webp': raw[:4] == b'RIFF' and raw[8:12] == b'WEBP',
-    }[kind]
-    if not looks_right:
-        raise serializers.ValidationError('The logo file is not a real picture.')
-    return value
+    return check_image(value, 'logo', LOGO_MAX_BYTES)
 
 
 def check_gstin(value):

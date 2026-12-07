@@ -54,6 +54,10 @@ PERMISSIONS = [
     ('ledger.view_payment',                 'Payments',            'payment',        'Can see the Payments page (all money received)',        'see the payments list',       []),
     ('ledger.void_payment',                 'Payments',            'payment',        'Can cancel a payment entry',                            'cancel payment entries',      ['sales.view_salesorder']),
     ('ledger.hand_over_payment',            'Payments',            'payment',        'Can see money with staff and mark it received',         'take money hand-overs',       ['ledger.view_payment']),
+    ('ledger.add_expense',                  'Expenses',            'expense',        'Can record expenses (paid from office cash, bank, UPI or by themselves)', 'record expenses', []),
+    ('ledger.view_expense',                 'Expenses',            'expense',        'Can see all expenses (without it, only the ones they entered)', 'see all expenses', []),
+    ('ledger.pay_from_others',              'Expenses',            'expense',        "Can record an expense paid by a driver or another person", 'record what someone else paid', ['ledger.add_expense']),
+    ('ledger.void_expense',                 'Expenses',            'expense',        'Can cancel an expense entry (the money goes back)',     'cancel expense entries',      ['ledger.view_expense']),
     ('ledger.add_canentry',                 'Cans',                'cans & deposit', 'Can correct a customer\'s cans and deposit',            'correct cans and deposits',   ['masters.view_customer']),
     ('reports.view_daily_sales',            'Reports',             'report',         'Can see the Daily sales report',                        'see this report',             []),
     ('reports.view_sales_by_customer',      'Reports',             'report',         'Can see the Sales by customer report',                  'see this report',             []),
@@ -68,6 +72,7 @@ PERMISSIONS = [
     ('reports.view_challan_register',       'Reports',             'report',         'Can see the Delivery challan register',                 'see this report',             []),
     ('reports.view_pending_orders',         'Reports',             'report',         'Can see the Pending orders report',                     'see this report',             []),
     ('reports.view_price_lists',            'Reports',             'report',         'Can see the Customer price lists report',               'see this report',             []),
+    ('reports.view_expenses',               'Reports',             'report',         'Can see the expense reports (register, by category)',   'see the expense reports',     []),
     ('reports.export_report',               'Reports',             'report',         'Can export reports to Excel and PDF',                   'export reports',              []),
     ('reports.view_money_figures',          'Home',                'figures',        'Can see money figures on Home (sales, money received today, customer dues)', 'see money figures', []),
     ('accounts.change_own_password',        'My account',          'password',       'Can change their own password',                         'change your own password',    []),
@@ -84,17 +89,23 @@ REPORT_PERMS = {
     'cancelled-invoices': 'reports.view_cancelled_invoices', 'invoice-register': 'reports.view_invoice_register',
     'challan-register': 'reports.view_challan_register', 'pending-orders': 'reports.view_pending_orders',
     'price-lists': 'reports.view_price_lists',
+    'expense-register': 'reports.view_expenses', 'expenses-by-category': 'reports.view_expenses',
 }
 
-# permissions that belong to a module of the subscription (core/plans.py); every other one is in every plan. (The
-# Dispatch desk & trips module is checked on its pages instead: sending one order needs the same permissions.)
+# permissions that belong to modules of the subscription (core/plans.py) — the plan must include every module listed;
+# every other permission is in every plan. (The Dispatch desk & trips module is checked on its pages instead: sending
+# one order needs the same permissions.)
+_EXPENSE_PERMS = ['ledger.add_expense', 'ledger.view_expense', 'ledger.pay_from_others', 'ledger.void_expense']
 PERM_MODULE = {
-    'ledger.view_payment': plans.PAYMENTS, 'ledger.hand_over_payment': plans.PAYMENTS,
-    **{perm: plans.REPORTS for perm in REPORT_PERMS.values()}, 'reports.export_report': plans.REPORTS,
+    'ledger.view_payment': (plans.PAYMENTS,), 'ledger.hand_over_payment': (plans.PAYMENTS,),
+    **{perm: (plans.REPORTS,) for perm in REPORT_PERMS.values()}, 'reports.export_report': (plans.REPORTS,),
+    **{perm: (plans.EXPENSES,) for perm in _EXPENSE_PERMS},
+    'reports.view_expenses': (plans.REPORTS, plans.EXPENSES),
 }
 
 # Ready-made sets the owner can start from (each permission can still be changed after picking one). Changing one's own
 # password is in none of them but "Everything": the owner ticks it for each login that may (4 Dec 2026, client's wish).
+# Nor are the expense permissions (7 Dec 2026): money going out is the owner's to hand out, login by login.
 _LOOK_UP = ['masters.view_customer', 'sales.view_salesorder']
 _COUNTER = _LOOK_UP + ['masters.add_customer', 'masters.change_customer', 'sales.add_salesorder', 'sales.change_salesorder',
                        'sales.add_invoice', 'sales.print_invoice', 'ledger.add_payment']
@@ -135,12 +146,12 @@ def with_needs(perms):
 def blocked_perms(company):
     """The permissions the company's plan switches off (for everyone, the owner too)."""
     on = plans.modules_of(company)
-    return [perm for perm in ALL_PERMS if PERM_MODULE.get(perm, None) not in (None, *on)]
+    return [perm for perm in ALL_PERMS if not set(PERM_MODULE.get(perm, ())) <= on]
 
 
 def in_plan(user, perm):
-    module = PERM_MODULE.get(perm)
-    return module is None or plans.has_module(getattr(user, 'company', None), module)
+    company = getattr(user, 'company', None)
+    return all(plans.has_module(company, module) for module in PERM_MODULE.get(perm, ()))
 
 
 def perms_of(user, plan=True):
@@ -173,8 +184,7 @@ class NotAllowed(APIException):
 
 
 def need(user, perm):
-    module = PERM_MODULE.get(perm)
-    if module:
+    for module in PERM_MODULE.get(perm, ()):
         plans.require_module(getattr(user, 'company', None), module)
     if not can(user, perm):
         raise NotAllowed(f'The owner has not allowed you to {_INFO[perm][3]}. Ask the owner if you need it.')

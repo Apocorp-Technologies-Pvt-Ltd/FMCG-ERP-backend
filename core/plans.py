@@ -18,7 +18,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import APIException
 
-DISPATCH, PAYMENTS, REPORTS = 'dispatch', 'payments', 'reports'
+DISPATCH, PAYMENTS, REPORTS, EXPENSES = 'dispatch', 'payments', 'reports', 'expenses'
 #  key        name                      what it covers (shown in the admin)
 MODULES = [
     (DISPATCH, 'Dispatch desk & trips', 'The Dispatch & delivery page: orders by area, many orders on one trip, the '
@@ -28,6 +28,9 @@ MODULES = [
                                         'hand-over to the owner. Without it, payments are still recorded on each order.'),
     (REPORTS,  'Reports & exports',     'The Reports page: sales, deliveries, payments, cans, dues and registers, with '
                                         'Excel and PDF.'),
+    (EXPENSES, 'Expense book',          "The Expenses page: the business's other spending (diesel, repairs, vendors, "
+                                        "rent …) with bill photos, paid from office cash, the bank, UPI or a staff "
+                                        "member's or driver's collection. With Reports & exports, the expense reports."),
 ]
 MODULE_KEYS = [key for key, *_ in MODULES]
 MODULE_NAMES = {key: name for key, name, _ in MODULES}
@@ -36,8 +39,8 @@ STARTER, STANDARD, COMPLETE, CUSTOM = 'starter', 'standard', 'complete', 'custom
 #  key        name                               modules (None = the ones ticked on the subscription)
 PLANS = [
     (STARTER,  'Starter',                         []),
-    (STANDARD, 'Standard',                        [DISPATCH, REPORTS]),
-    (COMPLETE, 'Complete',                        [DISPATCH, PAYMENTS, REPORTS]),
+    (STANDARD, 'Standard',                        [DISPATCH, REPORTS, EXPENSES]),
+    (COMPLETE, 'Complete',                        [DISPATCH, PAYMENTS, REPORTS, EXPENSES]),
     (CUSTOM,   'Custom (the modules ticked)',     None),
 ]
 PLAN_CHOICES = [(key, name) for key, name, _ in PLANS]

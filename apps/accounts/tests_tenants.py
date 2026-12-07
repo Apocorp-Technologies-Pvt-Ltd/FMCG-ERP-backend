@@ -9,7 +9,7 @@ from django.apps import apps
 from django.urls import URLResolver, get_resolver
 from django.utils import timezone
 
-from apps.ledger.models import Payment
+from apps.ledger.models import Expense, ExpenseCategory, HandOver, Payment
 from apps.logistics.models import Dispatch
 from apps.reports.reports import REPORTS
 from apps.sales.models import Invoice, SalesOrder
@@ -20,7 +20,10 @@ PK = re.compile(r'\(\?P<pk>[^)]*\)|<int:pk>')
 PUBLIC = {'api/auth/login/', 'api/auth/refresh/', 'api/auth/logout/'}     # no sign-in: nothing of a company's
 # the first part of the address → which of company A's records go in it
 ID_OF = {'users': 'users', 'customers': 'customers', 'products': 'products', 'drivers': 'drivers', 'vehicles': 'vehicles',
-         'orders': 'orders', 'invoices': 'invoices', 'trips': 'trips', 'payments': 'payments'}
+         'orders': 'orders', 'invoices': 'invoices', 'trips': 'trips', 'payments': 'payments', 'expenses': 'expenses',
+         'expense-categories': 'categories', 'hand-overs': 'hand-overs'}
+# addresses that need a person (?holder=): asked with company A's driver, they must refuse as if the person were unknown
+WITH_PERSON = {'api/payments/statement/'}
 
 
 def api_routes():
@@ -53,6 +56,14 @@ class KeepingCompaniesApart(Base):
         self.login(self.owner)
         cans = self.client.post('/api/cans/adjust/', {'customer': self.customer.id, 'cans_out': 2, 'note': 'Opening'}, format='json')
         self.assertEqual(cans.status_code, 201, cans.data)
+        # the driver collected ₹500: ₹200 paid to a vendor on the owner's word, ₹100 handed over
+        diesel = self.client.get('/api/expense-categories/').data[0]['id']
+        spent = self.client.post('/api/expenses/', {'amount': '200', 'category': diesel, 'paid_to': 'Malad petrol pump',
+                                                    'paid_from': 'staff', 'holder': f'driver:{self.driver.id}'}, format='json')
+        self.assertEqual(spent.status_code, 201, spent.data)
+        handed = self.client.post('/api/payments/hand-over/', {'receiver': f'driver:{self.driver.id}', 'amount': '100'},
+                                  format='json')
+        self.assertEqual(handed.status_code, 200, handed.data)
         self.ids = {
             'users': [self.staff.id, self.owner.id], 'customers': [self.customer.id], 'products': [self.plain.id, self.choco.id],
             'drivers': [self.driver.id], 'vehicles': [self.vehicle.id],
@@ -60,6 +71,9 @@ class KeepingCompaniesApart(Base):
             'invoices': list(Invoice.objects.filter(company=self.company).values_list('id', flat=True)),
             'trips': list(Dispatch.objects.filter(company=self.company).values_list('trip_id', flat=True).distinct()),
             'payments': list(Payment.objects.filter(company=self.company).values_list('id', flat=True)),
+            'expenses': list(Expense.objects.filter(company=self.company).values_list('id', flat=True)),
+            'categories': list(ExpenseCategory.objects.filter(company=self.company).values_list('id', flat=True)[:2]),
+            'hand-overs': list(HandOver.objects.filter(company=self.company).values_list('id', flat=True)),
         }
         # words that only company A's records contain
         self.marks = ['Sharma Cafe', 'Plain Mix', 'Chocolate', 'Santosh', 'MH02EX4412', 'Asha', 'Acme Mixes', 'Malad',
@@ -110,6 +124,11 @@ class KeepingCompaniesApart(Base):
         for route in api_routes():
             if PK.search(route) or route in PUBLIC:
                 continue
+            if route in WITH_PERSON:
+                response = self.client.get('/' + route, {'holder': f'driver:{self.driver.id}'})
+                self.assertEqual(response.status_code, 400, f'GET {route} with A\'s driver → {response.status_code}')
+                self.assert_nothing_of_a(response, route)
+                continue
             urls = ([f'/api/reports/{name}/' for name in REPORTS] if '<slug:name>' in route else ['/' + route])
             for url in urls:
                 response = self.client.get(url, period if 'reports/' in url else {})
@@ -121,6 +140,7 @@ class KeepingCompaniesApart(Base):
         mine = self.client.post('/api/customers/', {'name': 'B Cafe', 'mobile': '9000000099', 'billing_address': 'Pune',
                                                      'addresses': [{'address': 'Pune', 'is_default': True}]}, format='json')
         self.assertEqual(mine.status_code, 201, mine.data)
+        mine_category = self.client.get('/api/expense-categories/').data[0]['id']
         a = self.ids
         attempts = [
             ('/api/orders/', {'customer': a['customers'][0], 'lines': [{'product': self.other_product.id, 'quantity': '1', 'rate': '1'}]}),
@@ -131,6 +151,9 @@ class KeepingCompaniesApart(Base):
                                 'received_by': f'user:{self.other_owner.id}'}),
             ('/api/payments/', {'customer': mine.data['id'], 'amount': '1', 'mode': 'cash', 'received_by': f'user:{self.owner.id}'}),
             ('/api/payments/hand-over/', {'receiver': f'driver:{self.driver.id}'}),
+            ('/api/expenses/', {'amount': '1', 'category': a['categories'][0], 'paid_to': 'Someone', 'paid_from': 'office'}),
+            ('/api/expenses/', {'amount': '1', 'category': mine_category, 'paid_to': 'Someone', 'paid_from': 'staff',
+                                'holder': f'driver:{self.driver.id}'}),
             ('/api/cans/adjust/', {'customer': a['customers'][0], 'cans_in': 1}),
             (f'/api/customers/{mine.data["id"]}/rates/', [{'product': a['products'][0], 'rate': '1'}]),
         ]
