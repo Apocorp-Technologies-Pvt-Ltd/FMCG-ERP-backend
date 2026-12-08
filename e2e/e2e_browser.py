@@ -1,8 +1,8 @@
 # e2e/e2e_browser.py — the whole system checked in a real browser (Microsoft Edge, hidden window), the way the counter
 # staff and the owner use it: sign in, take an order (23 L + 7 L = 4 cans, ₹200 deposit), print, record part payments,
 # the limits on money and empty cans, full cans typed by hand, dispatch and delivery, a trip of many orders with its
-# delivery sheet and results, special rates, the credit limit and its approval, reports,
-# and every page on laptop and tablet screens with no errors. Uses a throw-away test database and its own test
+# delivery sheet and results, special rates, the credit limit and its approval, reports, the expense book with a bill
+# photo and part hand-overs of a driver's money, and every page on laptop and tablet screens with no errors. Uses a throw-away test database and its own test
 # server; nothing real is touched.
 #
 # Run (from the backend folder):   venv\Scripts\python manage.py test e2e -p "e2e_*.py"
@@ -10,11 +10,13 @@
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import zlib
 from decimal import Decimal
 from pathlib import Path
 
@@ -41,6 +43,16 @@ def build_web_app(out_dir):
                             cwd=FRONTEND, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
     if result.returncode != 0:
         raise RuntimeError(f'Building the web app failed:\n{result.stdout[-3000:]}\n{result.stderr[-3000:]}')
+
+
+def write_png(path, width=320, height=200):
+    """A real (tiny) picture for the bill-photo upload."""
+    rows = b''.join(b'\x00' + bytes([235, 225, 200]) * width for _ in range(height))
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+    Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+                           + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 
 
 def make_world():
@@ -524,6 +536,117 @@ class BrowserTest(StaticLiveServerTestCase):
         expect(page.locator('.plan-banner')).to_contain_text('on hold')
         self.no_problems()
 
+    # ── the expense book (7 Dec): the owner tells the driver to pay a vendor from his collection, takes part of the
+    #    rest, sees it on the driver's statement, then cancels both — the money goes back each time ──────────────────
+    def test_expense_from_a_drivers_collection_and_part_hand_over(self):
+        from apps.ledger import services as ledger
+        from apps.ledger.models import Expense, ExpenseCategory
+        from apps.sales import services as sales
+        from apps.sales.models import SalesOrder
+        w = self.w
+        order = sales.save_order(w['staff'], {'customer': w['customer'], 'required_date': timezone.localdate(),
+                                              'delivery_type': SalesOrder.DELIVERY, 'remarks': '', 'cans_returned': 0,
+                                              'lines': [{'product': w['choco'], 'quantity': Decimal('30'), 'rate': Decimal('240')}]})
+        sales.issue_invoice(w['staff'], order)
+        ledger.record_payment(w['staff'], w['customer'], Decimal('5000'), 'cash', f'driver:{w["driver"].id}', order=order)
+
+        def holds():                                                               # what Santosh holds now
+            return ledger.holder_money(w['company'], None, w['driver'])['balance']
+        bill = Path(self.dist).parent / f'bill-{os.getpid()}.png'
+        write_png(bill)
+        self.addCleanup(lambda: bill.unlink(missing_ok=True))
+
+        page = self.open()
+        self.sign_in(page, 'owner')
+        self.go(page, '/expenses')
+        page.get_by_role('button', name='Categories').click()                     # the owner's own category
+        cats = page.get_by_role('dialog', name='Expense categories')
+        cats.get_by_label('New category').fill('Freezer service')
+        cats.get_by_role('button', name='Add', exact=True).click()
+        expect(cats).to_contain_text('Freezer service')
+        cats.get_by_role('button', name='Done').click()
+
+        page.locator('#main').get_by_role('button', name='Add expense').first.click()
+        form = page.get_by_role('dialog', name='Add expense')
+        form.get_by_label('Amount').fill('6000')
+        form.get_by_label('Spent on').select_option(label='Vendor / supplies')
+        form.get_by_label('Paid to').fill('Gupta Packaging')
+        form.get_by_role('button', name='Staff / driver').click()
+        form.get_by_label('Paid by').select_option(f'driver:{w["driver"].id}')
+        # more than he holds: allowed — the rest is from his own pocket, and the business will owe it to him
+        expect(form.get_by_text(re.compile('the rest is from their own pocket — after saving, you owe Santosh ₹1,000.00'))).to_be_visible()
+        save = form.get_by_role('button', name='Save expense')
+        expect(save).to_be_enabled()
+        form.get_by_label('Amount').fill('1000')
+        expect(form.get_by_text(re.compile('Santosh holds ₹5,000.00 from collections — this comes off it'))).to_be_visible()
+        form.locator('input[type=file]').set_input_files(str(bill))
+        expect(form.locator('.logo-preview img')).to_be_visible()                 # the photo, made small, is shown
+        save.click()
+        expect(form).to_have_count(0)
+        row = page.locator('#main tr', has_text='Gupta Packaging')
+        expect(row).to_contain_text('Santosh (driver)')
+        expect(row).to_contain_text('1,000.00')
+        self.assertEqual(holds(), Decimal('4000'))
+        expense = Expense.objects.get(company=w['company'])
+        self.assertTrue(expense.bill.startswith('data:image/jpeg;base64,'))
+        row.get_by_role('button', name='See').click()
+        photo = page.get_by_role('dialog', name=re.compile('^Bill'))
+        expect(photo.locator('img')).to_be_visible()
+        photo.get_by_role('button', name='Close').click()
+
+        self.go(page, '/payments')
+        staff_money = page.locator('section.card', has=page.get_by_role('heading', name='Money with staff'))
+        line = staff_money.locator('tr', has_text='Santosh')
+        expect(line).to_contain_text('₹4,000.00')
+        expect(line).to_contain_text('₹1,000.00')                                  # bills he paid
+        line.get_by_role('button', name='Take money').click()
+        take = page.get_by_role('dialog', name=re.compile('^Money from Santosh'))
+        amount = take.get_by_label('Amount you received')
+        expect(amount).to_have_value('4000')                                       # all he holds, to start with
+        amount.fill('2500')                                                        # part of it today
+        expect(take.get_by_text(re.compile('₹1,500.00 stays with Santosh'))).to_be_visible()
+        take.get_by_role('button', name=re.compile('^Received')).click()
+        expect(take).to_have_count(0)
+        expect(line).to_contain_text('₹1,500.00')
+        self.assertEqual(holds(), Decimal('1500'))
+
+        line.get_by_role('button', name='Statement').click()
+        book = page.get_by_role('dialog', name=re.compile('money statement$'))
+        expect(book.locator('tbody tr')).to_have_count(3)                         # received, paid out, handed over
+        expect(book.locator('.stat', has_text='Holding at the end')).to_contain_text('₹1,500.00')
+        book.locator('tr', has_text='Handed over to').get_by_role('button', name='Cancel').click()
+        undo = page.get_by_role('dialog', name='Cancel this hand-over?')
+        undo.get_by_role('button', name='Entered by mistake').click()
+        undo.get_by_role('button', name='Cancel hand-over').click()
+        expect(undo).to_have_count(0)
+        expect(book.locator('.stat', has_text='Holding at the end')).to_contain_text('₹4,000.00')
+        self.assertEqual(holds(), Decimal('4000'))
+        book.get_by_role('button', name='Close').click()
+
+        self.go(page, '/expenses')
+        page.locator('#main tr', has_text='Gupta Packaging').get_by_role('button', name='Cancel').click()
+        undo = page.get_by_role('dialog', name=re.compile('^Cancel EXP'))     # (a '/' in the pattern breaks the selector)
+        undo.get_by_role('button', name='Entered twice').click()
+        undo.get_by_role('button', name='Cancel expense').click()
+        expect(page.locator('#main tr', has_text='Gupta Packaging')).to_contain_text('Cancelled: Entered twice')
+        self.assertEqual(holds(), Decimal('5000'))                                 # all of it is his to hand over again
+
+        # a ₹7,000 bill he paid, ₹2,000 of it from his own pocket: the owner owes him and pays him back
+        diesel = ExpenseCategory.objects.get(company=w['company'], name='Diesel / fuel')
+        ledger.record_expense(w['owner'], timezone.localdate(), Decimal('7000'), diesel, 'HP petrol pump', 'staff',
+                              holder=f'driver:{w["driver"].id}')
+        self.go(page, '/payments')
+        line = staff_money.locator('tr', has_text='Santosh')
+        expect(line).to_contain_text('You owe ₹2,000.00')
+        line.get_by_role('button', name='Pay back').click()
+        back = page.get_by_role('dialog', name=re.compile('^Pay back Santosh'))
+        expect(back.get_by_label('Amount you gave them')).to_have_value('2000')
+        back.get_by_role('button', name=re.compile('^Paid')).click()
+        expect(back).to_have_count(0)
+        expect(staff_money.get_by_text('Nothing pending')).to_be_visible()
+        self.assertEqual(holds(), Decimal('0'))
+        self.no_problems()
+
     def test_every_page_on_laptop_and_tablet(self):
         from apps.ledger import services as ledger
         from apps.sales import services as sales
@@ -539,12 +662,18 @@ class BrowserTest(StaticLiveServerTestCase):
                                               'delivery_type': SalesOrder.DELIVERY, 'remarks': '', 'cans_returned': 0,
                                               'lines': [{'product': w['choco'], 'quantity': Decimal('10'), 'rate': Decimal('240')}]})
         trip = logistics.dispatch_orders(w['staff'], [going], w['driver'])
+        ledger.ensure_categories(w['company'])                                      # the expense book with entries
+        from apps.ledger.models import ExpenseCategory
+        tea = ExpenseCategory.objects.get(company=w['company'], name='Tea & small expenses')
+        ledger.record_expense(w['owner'], timezone.localdate(), Decimal('800'), tea, 'Tea stall', 'staff',
+                              holder=f'user:{w["staff"].id}')                      # ₹300 more than Ravi's ₹500: owed
         reports = ['daily-sales', 'sales-by-customer', 'sales-by-product', 'delivery-status', 'payments', 'cans',
                    'pending-payments', 'dues', 'cancelled-invoices']
         shared = ['/', '/orders/new', '/orders', f'/orders/{order.id}', f'/orders/{order.id}/edit', '/dispatch', '/customers',
                   '/customers/new', f'/customers/{w["customer"].id}', f'/dispatch/trips/{trip.id}', '/payments'] + [
                       f'/reports?r={r}' for r in reports]
-        owner_only = ['/products', '/fleet', '/settings']
+        owner_only = ['/products', '/fleet', '/settings', '/expenses', '/reports?r=expense-register',
+                      '/reports?r=expenses-by-category']
         for who, paths in (('owner', shared + owner_only), ('counter', shared[:-1])):
             for size, touch in ((LAPTOP, False), (TABLET_LANDSCAPE, True), (TABLET_PORTRAIT, True)):
                 page = self.open(size, touch)

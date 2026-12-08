@@ -22,8 +22,11 @@ class HomeView(APIView):
                 data['kpis'].pop(key, None)
         if not can(request.user, 'ledger.hand_over_payment'):
             data['kpis'].pop('with_staff', None)
+            data['kpis'].pop('owed_to_staff', None)
         if not can(request.user, 'sales.approve_credit'):
             data['kpis'].pop('awaiting_approval', None)
+        if not can(request.user, 'ledger.view_expense'):        # also off when the plan has no expense book
+            data['kpis'].pop('expenses_month', None)
         return Response(data)
 
 

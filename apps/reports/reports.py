@@ -2,12 +2,14 @@
 #   {title, subtitle, columns: [{key, label, type}], rows: [...], totals: {...}, summary: [{label, value, type}]}
 # Sales figures come from live (not cancelled) invoices, so they always match what customers were billed.
 from collections import OrderedDict
+from datetime import timedelta
 from decimal import Decimal
 
 from django.db.models import Count, Max, Q, Sum
 from django.utils import timezone
 
-from apps.ledger.models import CanEntry, Payment
+from apps.ledger.models import CanEntry, Expense, Payment
+from apps.ledger.services import staff_money_totals
 from apps.logistics.models import Dispatch
 from apps.sales.models import Invoice, InvoiceLine, SalesOrder
 from core.money import ZERO, q2
@@ -122,8 +124,15 @@ def delivery_status(company, date_from, date_to, driver=None, **_):
     }
 
 
+def _settled_text(p):
+    if p.handed_over:
+        return 'Yes'
+    return f'Part (₹{p.settled:,.2f})' if p.settled else 'Not yet'
+
+
 def payments(company, date_from, date_to, receiver='', **_):
-    """Money received, by whom, and whether it has reached the owner."""
+    """Money received, by whom, and whether it is accounted for (handed over to the owner, or paid out on the owner's
+    word from the person's collection)."""
     rows_qs = (Payment.objects.filter(company=company, voided=False, received_at__date__range=(date_from, date_to))
                .select_related('customer', 'order', 'received_by_user', 'received_by_driver').order_by('received_at', 'id'))
     kind, _, raw = str(receiver or '').partition(':')
@@ -132,22 +141,22 @@ def payments(company, date_from, date_to, receiver='', **_):
     tz = timezone.get_current_timezone()
     rows = [{'date': timezone.localtime(p.received_at, tz).strftime('%d %b %Y %H:%M'), 'customer': p.customer.name,
              'order': p.order.number if p.order else '', 'mode': p.get_mode_display(), 'receiver': p.receiver_name,
-             'reference': p.reference, 'handed_over': 'Yes' if p.handed_over else 'Not yet', 'amount': p.amount}
+             'reference': p.reference, 'handed_over': _settled_text(p), 'amount': p.amount}
             for p in rows_qs]
     total = sum((r['amount'] for r in rows), ZERO)
     by_mode = {}
     for p in rows_qs:
         by_mode[p.get_mode_display()] = by_mode.get(p.get_mode_display(), ZERO) + p.amount
-    pending = sum((p.amount for p in rows_qs if not p.handed_over), ZERO)
+    pending = sum((p.amount - p.settled for p in rows_qs), ZERO)
     return {
         'title': 'Payments received', 'subtitle': _range_text(date_from, date_to),
         'columns': [col('date', 'Received on'), col('customer', 'Customer'), col('order', 'Order no.'), col('mode', 'Paid by'),
-                    col('receiver', 'Received by'), col('reference', 'UPI ref / note'), col('handed_over', 'With owner'),
+                    col('receiver', 'Received by'), col('reference', 'UPI ref / note'), col('handed_over', 'Settled'),
                     col('amount', 'Amount', MONEY)],
         'rows': rows, 'totals': {'amount': total},
         'summary': [{'label': 'Total received', 'value': total, 'type': MONEY}]
         + [{'label': mode, 'value': value, 'type': MONEY} for mode, value in by_mode.items()]
-        + [{'label': 'Not yet with owner', 'value': pending, 'type': MONEY}],
+        + [{'label': 'Still with staff', 'value': pending, 'type': MONEY}],
     }
 
 
@@ -376,6 +385,60 @@ def price_lists(company, customer=None, **_):
     }
 
 
+def _expenses(company, date_from, date_to):
+    return Expense.objects.filter(company=company, voided=False, spent_on__range=(date_from, date_to))
+
+
+def expense_register(company, date_from, date_to, **_):
+    """Every expense of the period (cancelled ones left out), with where the money came from."""
+    rows = [{'date': e.spent_on, 'number': e.number, 'category': e.category.name, 'paid_to': e.paid_to,
+             'paid_from': e.get_paid_from_display() + (f' — {e.holder_name}' if e.holder_key else ''),
+             'reference': ' / '.join(x for x in (e.reference, e.note) if x), 'amount': e.amount}
+            for e in (_expenses(company, date_from, date_to).defer('bill')
+                      .select_related('category', 'holder_user', 'holder_driver').order_by('spent_on', 'id'))]
+    total = sum((r['amount'] for r in rows), ZERO)
+    by_source = {}
+    for r in rows:
+        source = r['paid_from'].split(' — ')[0]
+        by_source[source] = by_source.get(source, ZERO) + r['amount']
+    return {
+        'title': 'Expense register', 'subtitle': _range_text(date_from, date_to),
+        'columns': [col('date', 'Date', DATE), col('number', 'Expense no.'), col('category', 'Category'),
+                    col('paid_to', 'Paid to'), col('paid_from', 'Paid from'), col('reference', 'Bill no. / note'),
+                    col('amount', 'Amount', MONEY)],
+        'rows': rows, 'totals': {'amount': total},
+        'summary': [{'label': 'Total spent', 'value': total, 'type': MONEY},
+                    {'label': 'Expenses', 'value': len(rows), 'type': NUMBER}]
+        + [{'label': label, 'value': value, 'type': MONEY} for label, value in by_source.items()],
+    }
+
+
+def expenses_by_category(company, date_from, date_to, **_):
+    """What the money went on, month by month."""
+    months, day = [], date_from.replace(day=1)
+    while day <= date_to:
+        months.append(day)
+        day = (day.replace(day=28) + timedelta(days=4)).replace(day=1)
+    keys = {m: f'm{m:%Y%m}' for m in months}
+    table = {}
+    for name, spent_on, amount in (_expenses(company, date_from, date_to).order_by()
+                                   .values_list('category__name', 'spent_on', 'amount')):
+        line = table.setdefault(name, {'category': name, **{k: ZERO for k in keys.values()}, 'total': ZERO})
+        line[keys[spent_on.replace(day=1)]] += amount
+        line['total'] += amount
+    rows = sorted(table.values(), key=lambda r: -r['total'])
+    money_keys = list(keys.values()) + ['total']
+    totals = {k: sum((r[k] for r in rows), ZERO) for k in money_keys}
+    return {
+        'title': 'Expenses by category', 'subtitle': _range_text(date_from, date_to),
+        'columns': [col('category', 'Category')] + [col(keys[m], f'{m:%b %Y}', MONEY) for m in months]
+        + [col('total', 'Total', MONEY)],
+        'rows': rows, 'totals': totals,
+        'summary': [{'label': 'Total spent', 'value': totals['total'], 'type': MONEY}]
+        + [{'label': r['category'], 'value': r['total'], 'type': MONEY} for r in rows[:3]],
+    }
+
+
 REPORTS = OrderedDict([
     ('daily-sales', (daily_sales, 'day')),
     ('invoice-register', (invoice_register, 'range')),
@@ -390,6 +453,8 @@ REPORTS = OrderedDict([
     ('pending-payments', (pending_payments, 'none')),
     ('dues', (dues, 'none')),
     ('cancelled-invoices', (cancelled_invoices, 'range')),
+    ('expense-register', (expense_register, 'range')),
+    ('expenses-by-category', (expenses_by_category, 'range')),
 ])
 
 
@@ -402,8 +467,8 @@ def home(company):
                    .aggregate(total=Sum('total'), count=Count('id')))
     received_today = (Payment.objects.filter(company=company, voided=False, received_at__date=today)
                       .aggregate(total=Sum('amount')))['total'] or ZERO
-    with_staff = (Payment.objects.filter(company=company, voided=False, handed_over=False)
-                  .aggregate(total=Sum('amount')))['total'] or ZERO
+    month_spent = (Expense.objects.filter(company=company, voided=False, spent_on__range=(today.replace(day=1), today))
+                   .aggregate(total=Sum('amount')))['total'] or ZERO
     held = CanEntry.objects.filter(company=company).aggregate(out=Sum('cans_out'), inn=Sum('cans_in'))
     owed = list(owing_customers(company).values_list('due', flat=True))
     return {
@@ -420,7 +485,8 @@ def home(company):
             'not_delivered': orders.filter(status=O.NOT_DELIVERED).count(),
             'awaiting_approval': orders.filter(approval=O.AWAITING).exclude(status=O.CANCELLED).count(),
             'received_today': received_today,
-            'with_staff': with_staff,
+            **staff_money_totals(company),                     # with_staff, owed_to_staff
+            'expenses_month': month_spent,
             'cans_out': (held['out'] or 0) - (held['inn'] or 0),
             'customer_dues': sum(owed, ZERO),           # = the Customer dues report's total
             'customers_owing': len(owed),
