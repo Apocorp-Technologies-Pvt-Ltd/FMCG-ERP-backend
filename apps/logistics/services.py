@@ -150,7 +150,7 @@ def dispatch_orders(user, orders, driver, vehicle=None, vehicle_number='', dispa
 
 
 def record_delivery(user, order, delivered, received_by='', delivered_at=None, signed_challan_received=False,
-                    cans_returned=None, payment=None, fail_reason='', fail_note=''):
+                    cans_returned=None, previous_cans=None, payment=None, fail_reason='', fail_note=''):
     """Out for delivery → Delivered (who received it, empty cans the driver brought back, money collected) or
     Not delivered (with the reason)."""
     from apps.ledger import services as ledger
@@ -180,6 +180,10 @@ def record_delivery(user, order, delivered, received_by='', delivered_at=None, s
             order.received_by = received_by
             if cans_returned is not None:
                 order.cans_returned = cans_returned
+            if previous_cans is not None:
+                order.previous_cans = previous_cans
+            elif cans_returned is not None and order.previous_cans > order.cans_returned:
+                order.previous_cans = order.cans_returned
             ledger.settle_order_cans(order)
         else:
             if fail_reason not in dict(Dispatch.FAIL_REASONS):
@@ -237,7 +241,9 @@ def record_trip_results(user, trip, results):
             payment = (result.get('payment') or {}) if delivered else {}
             try:
                 record_delivery(user, stop.order, delivered, received_by=received_by,
-                                cans_returned=result.get('cans_returned'), fail_reason=result.get('fail_reason', ''),
+                                cans_returned=result.get('cans_returned'),
+                                previous_cans=result.get('previous_cans'),
+                                fail_reason=result.get('fail_reason', ''),
                                 fail_note=result.get('fail_note', ''))
                 if payment.get('amount'):
                     ledger.record_collection(user, SalesOrder.objects.get(pk=stop.order_id), payment['amount'],

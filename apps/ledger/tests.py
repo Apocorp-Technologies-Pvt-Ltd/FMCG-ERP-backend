@@ -114,6 +114,47 @@ class Cans(Base):
         response = self.client.patch(f'/api/orders/{order["id"]}/', {'cans_returned': 1}, format='json')
         self.assertEqual(response.status_code, 400)
 
+    def test_previous_untracked_cans_beyond_held(self):
+        self.login(self.owner)
+        self.client.post('/api/cans/adjust/', {'customer': self.customer.id, 'cans_out': 8, 'deposit': '400',
+                                               'note': 'Tracked cans'}, format='json')
+        # counter staff returns 10 empties (8 tracked + 2 previous untracked) while giving 3 full cans
+        self.login(self.staff)
+        bad = self.client.post('/api/orders/', {
+            'customer': self.customer.id, 'cans_returned': 10, 'previous_cans': 11,
+            'lines': [{'product': self.plain.id, 'quantity': '30', 'rate': '180'}],
+        }, format='json')
+        self.assertEqual(bad.status_code, 400)
+
+        order = self.new_order(lines=[{'product': self.plain.id, 'quantity': '30', 'rate': '180'}],
+                               delivery_type='pickup', cans_returned=10, previous_cans=2)
+        self.assertEqual((order['cans_out'], order['cans_returned'], order['previous_cans'], D(order['deposit'])),
+                         (3, 10, 2, D('-250')))
+        # all 8 tracked cans are promised on this open order, so a second order sees 0 available tracked cans
+        self.assertEqual(self.cans()['available_cans'], 0)
+        self.collect(order)
+        account = self.cans()
+        self.assertEqual((account['cans'], D(account['deposit'])), (3, D('150')))
+        self.assertEqual([(e['cans_out'], e['cans_in']) for e in account['entries']], [(3, 10), (2, 0), (8, 0)])
+
+    def test_previous_untracked_cans_at_delivery_and_on_cancel(self):
+        self.login(self.owner)
+        self.client.post('/api/cans/adjust/', {'customer': self.customer.id, 'cans_out': 2, 'deposit': '100'}, format='json')
+        order = self.new_order(lines=[{'product': self.plain.id, 'quantity': '10', 'rate': '180'}], cans_returned=0)
+        self.client.post(f'/api/orders/{order["id"]}/dispatch/', {'driver': self.driver.id}, format='json')
+        delivered = self.client.post(f'/api/orders/{order["id"]}/delivery/',
+                                     {'delivered': True, 'received_by': 'Rohit', 'cans_returned': 5, 'previous_cans': 3},
+                                     format='json')
+        self.assertEqual(delivered.status_code, 200, delivered.data)
+        self.assertEqual((delivered.data['cans_returned'], delivered.data['previous_cans'], D(delivered.data['deposit'])),
+                         (5, 3, D('-50')))                        # 1 × 50 out − 100 deposit held
+        self.assertEqual((self.cans()['cans'], D(self.cans()['deposit'])), (1, D('50')))
+
+        # cancelling an order with previous untracked cans keeps the handed-over empties without going negative
+        cancelled = self.new_order(user=self.owner, cans_out=2, cans_returned=4, previous_cans=3)
+        self.client.post(f'/api/orders/{cancelled["id"]}/cancel/', {'reason': 'Customer cancelled'}, format='json')
+        self.assertEqual((self.cans()['cans'], D(self.cans()['deposit'])), (0, D('0')))
+
 
 class Payments(Base):
     def pay(self, order, amount, receiver, mode='upi'):

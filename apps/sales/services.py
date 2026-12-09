@@ -155,12 +155,18 @@ def save_order(user, data, order=None):
         from apps.ledger.services import cans_counted
         counted = bool(order.pk) and cans_counted(order)
         old_returned = order.cans_returned if order.pk else None
+        old_previous = order.previous_cans if order.pk else None
         old_out = order.cans_out if order.pk else None
         if counted and ((typed_out is not None and typed_out != order.cans_out)
-                        or ('cans_returned' in data and data['cans_returned'] != order.cans_returned)):
+                        or ('cans_returned' in data and data['cans_returned'] != order.cans_returned)
+                        or ('previous_cans' in data and data['previous_cans'] != order.previous_cans)):
             raise RuleError('The cans of this order are already counted. Correct them with "Cans & deposit" on the customer page.')
         if 'cans_returned' in data:
             order.cans_returned = data['cans_returned']
+        if 'previous_cans' in data:
+            order.previous_cans = data['previous_cans']
+        elif 'cans_returned' in data and order.previous_cans > order.cans_returned:
+            order.previous_cans = order.cans_returned
         if 'discount' in data:
             order.discount = data['discount'] if company.show_discount else 0
         if 'freight' in data:
@@ -187,9 +193,10 @@ def save_order(user, data, order=None):
                     need(user, 'sales.give_discount')
             _apply_totals(order, lines)
         worked_out = None
-        if not counted:
+        if not (counted):
             worked_out = _apply_cans(order, lines, customer_changed=bool(order.pk) and customer.id != previous_customer_id,
-                                     returned_changed=old_returned != order.cans_returned, typed_out=typed_out)
+                                     returned_changed=old_returned != order.cans_returned or old_previous != order.previous_cans,
+                                     typed_out=typed_out)
         if order.pk and customer.id != previous_customer_id and order.approval:
             # a credit hold or approval was for the other customer: check this one afresh
             order.approval, order.approved_value, order.approved_by, order.approved_at = '', None, None, None
@@ -303,8 +310,11 @@ def _apply_cans(order, lines, customer_changed, returned_changed, typed_out=None
     is_new = order.pk is None
     if not (is_new or customer_changed or returned_changed or cans_out != order.cans_out):
         return worked_out
+    if order.previous_cans > order.cans_returned:
+        raise RuleError('Previous untracked cans cannot be more than empty cans brought back.')
     free = customer_cans(order.customer, exclude_order=order)
-    if order.cans_returned > free['available_cans']:
+    tracked_returned = order.cans_returned - order.previous_cans
+    if tracked_returned > free['available_cans']:
         n = free['available_cans']
         raise RuleError(f'{order.customer.name} has only {n} empty can{"" if n == 1 else "s"} to give back '
                         f'(holds {free["cans"]}). Lower the empty cans brought back.')
@@ -464,7 +474,7 @@ def cancel_order(user, order, reason):
     return order
 
 
-def collect_pickup(user, order, received_by, cans_returned=None, payment=None, at=None):
+def collect_pickup(user, order, received_by, cans_returned=None, previous_cans=None, payment=None, at=None):
     """A customer-pickup order handed over at the counter: Invoiced → Delivered. Counts its cans, and records the
     payment if one was taken."""
     from apps.ledger import services as ledger
@@ -478,6 +488,10 @@ def collect_pickup(user, order, received_by, cans_returned=None, payment=None, a
         order.refresh_from_db()
         if cans_returned is not None:
             order.cans_returned = cans_returned
+        if previous_cans is not None:
+            order.previous_cans = previous_cans
+        elif cans_returned is not None and order.previous_cans > order.cans_returned:
+            order.previous_cans = order.cans_returned
         ledger.settle_order_cans(order)
         order.delivery_type = O.PICKUP
         order.status = O.DELIVERED

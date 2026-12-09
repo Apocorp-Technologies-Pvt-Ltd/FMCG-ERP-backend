@@ -54,6 +54,7 @@ class OrderWriteSerializer(serializers.Serializer):
     # out); the deposit always follows the cans
     cans_out = serializers.IntegerField(min_value=0, max_value=1000, required=False, allow_null=True)
     cans_returned = serializers.IntegerField(min_value=0, max_value=1000, required=False)
+    previous_cans = serializers.IntegerField(min_value=0, max_value=1000, required=False)
     updated_at = serializers.DateTimeField(required=False)
     issue_invoice = serializers.BooleanField(required=False, default=False)
     approve_credit = serializers.BooleanField(required=False, default=False)   # over the credit limit: approve at once
@@ -174,7 +175,7 @@ class OrderDetailSerializer(serializers.ModelSerializer):
         model = SalesOrder
         fields = ['id', 'number', 'order_date', 'customer', 'delivery_address', 'required_date', 'delivery_type',
                   'delivery_type_label', 'remarks', 'po_number', 'status', 'status_label', 'subtotal', 'discount', 'freight', 'tax_total',
-                  'round_off', 'total', 'challan_number', 'cans_out', 'cans_returned', 'deposit', 'cans_counted',
+                  'round_off', 'total', 'challan_number', 'cans_out', 'cans_returned', 'previous_cans', 'deposit', 'cans_counted',
                   'paid', 'due', 'payments', 'customer_account', 'lines', 'invoices', 'dispatches', 'delivered_at',
                   'received_by', 'cancel_reason', 'cancelled_at', 'cancelled_by_name', 'approval', 'credit_limit_seen',
                   'exposure_seen', 'approved_value', 'approved_by_name', 'approved_at',

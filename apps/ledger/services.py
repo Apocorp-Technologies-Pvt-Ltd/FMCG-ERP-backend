@@ -49,14 +49,14 @@ def customer_cans(customer, exclude_order=None):
     are still free to be given back on a new order (other open orders' promised empties and refunds taken off)."""
     cans, deposit = _posted(customer)
     rate = customer.company.can_deposit
-    open_orders = list(_open_orders(customer, exclude_order).only('cans_out', 'cans_returned', 'deposit'))
-    promised_cans = sum(o.cans_returned for o in open_orders)
+    open_orders = list(_open_orders(customer, exclude_order).only('cans_out', 'cans_returned', 'previous_cans', 'deposit'))
+    promised_cans = sum(max(0, o.cans_returned - o.previous_cans) for o in open_orders)
     promised_deposit = sum((promised_give_back(o, rate) for o in open_orders), ZERO)
     return {
         'cans': cans,
         'deposit': deposit,
         'open_cans_out': sum(o.cans_out for o in open_orders),
-        'open_cans_in': promised_cans,
+        'open_cans_in': sum(o.cans_returned for o in open_orders),
         'open_deposit': sum((o.deposit for o in open_orders), ZERO),
         'available_cans': max(0, cans - promised_cans),
         'available_deposit': max(ZERO, deposit - promised_deposit),
@@ -74,7 +74,13 @@ def settle_order_cans(order):
     """At delivery / collection: checks the empties against the cans the customer really holds now and fixes the
     deposit with today's balance. The caller saves the order and then calls post_order_cans."""
     held_cans, held_deposit = _posted(order.customer)
-    if order.cans_returned > held_cans:
+    if order.previous_cans > order.cans_returned:
+        raise RuleError('Previous untracked cans cannot be more than empty cans brought back.')
+    tracked_returned = order.cans_returned - order.previous_cans
+    if tracked_returned > held_cans:
+        if order.previous_cans:
+            raise RuleError(f'{order.customer.name} holds only {held_cans} tracked can{"" if held_cans == 1 else "s"}, '
+                            f'so {tracked_returned} tracked empties cannot come back. Correct the number of empty cans.')
         raise RuleError(f'{order.customer.name} holds only {held_cans} can{"" if held_cans == 1 else "s"}, '
                         f'so {order.cans_returned} empties cannot come back. Correct the number of empty cans.')
     order.deposit = order_deposit(order.cans_out, order.cans_returned, order.company.can_deposit, held_deposit)
@@ -86,20 +92,29 @@ def post_order_cans(user, order, at=None, returns_only=False):
     if CanEntry.objects.filter(order=order).exists():
         return None
     held_cans, held_deposit = _posted(order.customer)
+    previous = min(order.previous_cans, order.cans_returned)
+    when = at or timezone.now()
     if returns_only:
-        # a cancelled order: the empties already handed over stay counted (never more than the customer held), and
+        # a cancelled order: the empties already handed over stay counted (never more than held + previous), and
         # their deposit is owed back — never more than was paid
-        cans_in = min(order.cans_returned, held_cans)
+        cans_in = min(order.cans_returned, held_cans + previous)
+        previous_used = max(0, min(previous, cans_in))
         cans_out, deposit = 0, -min(cans_in * order.company.can_deposit, held_deposit)
     else:
-        if order.cans_returned > held_cans:
+        tracked_returned = order.cans_returned - previous
+        if tracked_returned > held_cans:
             raise RuleError(f'{order.customer.name} holds only {held_cans} can{"" if held_cans == 1 else "s"}. '
                             'Correct the number of empty cans first.')
+        previous_used = previous
         cans_in, cans_out, deposit = order.cans_returned, order.cans_out, order.deposit
+    if previous_used:
+        CanEntry.objects.create(company_id=order.company_id, customer_id=order.customer_id, order=None,
+                                at=when, cans_out=previous_used, cans_in=0, deposit=ZERO,
+                                note=f'Previous untracked cans (Order {order.number})', created_by=user)
     if not (cans_out or cans_in or deposit):
         return None
     return CanEntry.objects.create(company_id=order.company_id, customer_id=order.customer_id, order=order,
-                                   at=at or timezone.now(), cans_out=cans_out, cans_in=cans_in,
+                                   at=when, cans_out=cans_out, cans_in=cans_in,
                                    deposit=q2(deposit), note=f'Order {order.number}', created_by=user)
 
 

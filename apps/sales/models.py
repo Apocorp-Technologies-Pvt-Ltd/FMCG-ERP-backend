@@ -42,6 +42,7 @@ class SalesOrder(CompanyModel):
     # returnable cans (counted in apps/ledger when the order is delivered or collected)
     cans_out = models.PositiveIntegerField(default=0)                # full cans going with this order
     cans_returned = models.PositiveIntegerField(default=0)           # empty cans taken back with it
+    previous_cans = models.PositiveIntegerField(default=0)           # old untracked cans included in cans_returned (0 deposit refunded)
     deposit = models.DecimalField(max_digits=12, decimal_places=2, default=0)   # + taken, − given back (not part of the bill)
 
     # how it ended

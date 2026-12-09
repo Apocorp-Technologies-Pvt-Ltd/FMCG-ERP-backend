@@ -184,7 +184,9 @@ class OrderViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.Ge
         if not received_by:
             raise ValidationError({'received_by': 'Write who collected the goods.'})
         order = services.collect_pickup(request.user, order, received_by[:80],
-                                        cans_param(request.data, 'cans_returned'), payment_param(request.data),
+                                        cans_param(request.data, 'cans_returned'),
+                                        cans_param(request.data, 'previous_cans'),
+                                        payment_param(request.data),
                                         moment_param(request.data, 'collected_at'))
         return self._detail(order)
 

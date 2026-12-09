@@ -103,6 +103,7 @@ class DeliveryWriteSerializer(serializers.Serializer):
     delivered_at = serializers.DateTimeField(required=False, allow_null=True)
     signed_challan_received = serializers.BooleanField(required=False, default=False)
     cans_returned = serializers.IntegerField(min_value=0, max_value=1000, required=False, allow_null=True)
+    previous_cans = serializers.IntegerField(min_value=0, max_value=1000, required=False, allow_null=True)
     payment = PaymentInSerializer(required=False, allow_null=True)
     fail_reason = serializers.ChoiceField(choices=Dispatch.FAIL_REASONS, required=False, allow_blank=True)
     fail_note = serializers.CharField(max_length=300, required=False, allow_blank=True)
@@ -113,6 +114,7 @@ class StopResultSerializer(serializers.Serializer):
     delivered = serializers.BooleanField()
     received_by = serializers.CharField(max_length=80, required=False, allow_blank=True)
     cans_returned = serializers.IntegerField(min_value=0, max_value=1000, required=False, allow_null=True)
+    previous_cans = serializers.IntegerField(min_value=0, max_value=1000, required=False, allow_null=True)
     payment = PaymentInSerializer(required=False, allow_null=True)
     fail_reason = serializers.ChoiceField(choices=Dispatch.FAIL_REASONS, required=False, allow_blank=True)
     fail_note = serializers.CharField(max_length=300, required=False, allow_blank=True)
@@ -234,6 +236,7 @@ def trip_detail(request, trip):
             'customer': {'id': customer.id, 'name': customer.name}, 'area': stop.area,
             'receiver_name': stop.drop.get('receiver_name', ''), 'receiver_mobile': stop.drop.get('receiver_mobile', ''),
             'items': services.trip_items_short(stop), 'cans_out': order.cans_out, 'cans_back': order.cans_returned,
+            'previous_cans': order.previous_cans,
             'bill_amount': stop.bill_amount, 'paid_before': stop.paid_before, 'previous_balance': stop.previous_balance,
             'cash_to_collect': stop.cash_to_collect, 'collected': collected.get(stop.id, 0),
             'received_by': stop.received_by, 'delivered_at': stop.delivered_at,
