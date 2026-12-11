@@ -1,4 +1,8 @@
-from apps.masters.models import Customer
+from pathlib import Path
+from unittest import skipUnless
+
+from apps.accounts.models import Company
+from apps.masters.models import Customer, DeliveryAddress
 from core.testing import Base
 
 
@@ -93,3 +97,35 @@ class CustomerRates(Base):
         rates = {r['product_name']: r['rate'] for r in self.client.get(url).data}
         self.assertEqual(str(rates['Plain Mix']), '170.00')
         self.assertIsNone(rates['Chocolate'])
+
+
+WAWA_XLSX = Path(__file__).resolve().parents[2] / 'data_imports' / 'WaWa_Foods' / 'Customer_Master_List_Updated.xlsx'
+
+
+class WaWaFoodsImport(Base):
+    @skipUnless(WAWA_XLSX.exists(), 'WaWa Foods Excel not present')
+    def test_import_wawa_foods_customers_is_idempotent(self):
+        from data_imports.WaWa_Foods.import_customers import import_customers
+
+        wawa = Company.objects.create(code='wawafoods', name='WaWa Foods')
+        dry = import_customers('wawafoods', WAWA_XLSX, dry_run=True)
+        self.assertEqual((dry['total_rows'], dry['created']), (156, 156))
+        self.assertEqual(Customer.objects.filter(company=wawa).count(), 0)
+
+        first = import_customers('wawafoods', WAWA_XLSX)
+        self.assertEqual((first['created'], first['with_real_mobile'], first['with_placeholder_mobile']), (156, 54, 102))
+        self.assertEqual(Customer.objects.filter(company=wawa).count(), 156)
+        self.assertEqual(DeliveryAddress.objects.filter(customer__company=wawa, is_default=True).count(), 156)
+
+        # shared phone C043 gets placeholder primary mobile and keeps real phone in alt_mobile + drop receiver_mobile
+        c43 = Customer.objects.get(company=wawa, code='C043')
+        self.assertEqual((c43.name, c43.alt_mobile, c43.default_address.receiver_mobile), ('C.C. Camp', '9960356343', '9960356343'))
+        self.assertEqual(len(c43.mobile), 10)
+
+        # long multi-route area (C009) fits within DeliveryAddress.area max_length=60
+        c09 = Customer.objects.get(company=wawa, code='C009')
+        self.assertLessEqual(len(c09.default_address.area), 60)
+
+        # second run skips all 156 already-imported customers
+        second = import_customers('wawafoods', WAWA_XLSX)
+        self.assertEqual((second['created'], second['skipped_existing']), (0, 156))
